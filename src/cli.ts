@@ -79,4 +79,25 @@ program
     console.log(`Skeleton files copied to ${destDir}`);
   });
 
+program
+  .command('rm <target>')
+  .description('Remove a file from listing.json and the build output directory')
+  .option('-i, --input <inputDir>', 'Input directory', '.')
+  .option('-o, --output <outputDir>', 'Output directory', './output')
+  .action((target, options) => {
+    const inputRoot = path.resolve(options.input);
+    const outputRoot = path.resolve(options.output);
+    if (!fs.existsSync(outputRoot)) {
+      console.error(`Output directory does not exist: ${outputRoot}`);
+      process.exit(1);
+    }
+    try {
+      const core = new SSCore(inputRoot, outputRoot);
+      core.remove(target);
+    } catch (err) {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    }
+  });
+
 program.parse(process.argv);

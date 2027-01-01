@@ -175,6 +175,113 @@ class SSCore {
     // Done!
     this.log('Build completed', 'ok');
   }
+  public remove(target: string): { removedListingEntries: number; removedFile: string | null } {
+    const normalized = target.trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/^\/+/, '');
+    if (!normalized) {
+      throw new Error('Target path must not be empty');
+    }
+    const segments = normalized.split('/').filter(Boolean);
+    if (segments.includes('..')) {
+      throw new Error(`Invalid target path (must stay inside output directory): ${target}`);
+    }
+
+    const configPath = Path.join(this.inputRoot, 'ssconfig.json');
+    if (fs.existsSync(configPath)) {
+      this.config = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as Config;
+    }
+
+    const outputRootResolved = Path.resolve(this.outputRoot);
+    const isInsideOutput = (candidate: string) => {
+      const rel = Path.relative(outputRootResolved, Path.resolve(candidate));
+      return rel !== '' && !rel.startsWith('..') && !Path.isAbsolute(rel);
+    };
+
+    const listingPaths = new Set<string>();
+    const fileCandidates: string[] = [];
+
+    const cleanRel = normalized.replace(/\/+$/, '');
+    const addUrlCandidate = (urlPath: string) => {
+      listingPaths.add(urlPath);
+      const urlRel = urlPath.replace(/^\/+/, '');
+      if (urlRel.endsWith('/')) {
+        fileCandidates.push(Path.join(outputRootResolved, urlRel, 'index.html'));
+      } else if (urlRel) {
+        fileCandidates.push(Path.join(outputRootResolved, urlRel));
+      }
+    };
+
+    if (normalized.endsWith('/')) {
+      addUrlCandidate('/' + cleanRel + '/');
+    } else {
+      addUrlCandidate('/' + cleanRel);
+      addUrlCandidate('/' + cleanRel + '/');
+    }
+
+    if (cleanRel.endsWith('/index.html')) {
+      listingPaths.add('/' + cleanRel.slice(0, -'index.html'.length));
+    }
+
+    if (cleanRel.endsWith('.md')) {
+      const contentRel = cleanRel.startsWith(DIR_CONTENT) ? cleanRel : DIR_CONTENT + cleanRel;
+      const mdOutRel = this.mdOutputRelPath(contentRel);
+      const mdUrl = this.mdPagePath(contentRel);
+      listingPaths.add(mdUrl);
+      fileCandidates.push(Path.join(outputRootResolved, mdOutRel));
+    }
+
+    let removedListingEntries = 0;
+    const listingPath = Path.join(outputRootResolved, 'listing.json');
+    if (fs.existsSync(listingPath)) {
+      const raw = fs.readFileSync(listingPath, 'utf-8');
+      const entries = JSON.parse(raw) as PageMeta[];
+      const kept = entries.filter((entry) => {
+        if (listingPaths.has(entry.path)) {
+          if (entry.path.endsWith('/')) {
+            fileCandidates.push(Path.join(outputRootResolved, entry.path.replace(/^\/+/, ''), 'index.html'));
+          } else {
+            fileCandidates.push(Path.join(outputRootResolved, entry.path.replace(/^\/+/, '')));
+          }
+          return false;
+        }
+        return true;
+      });
+      removedListingEntries = entries.length - kept.length;
+      if (removedListingEntries > 0) {
+        fs.writeFileSync(listingPath, JSON.stringify(kept, null, 2), 'utf-8');
+        this.log(`Removed ${removedListingEntries} entr${removedListingEntries === 1 ? 'y' : 'ies'} from listing.json`, 'ok');
+      } else {
+        this.log(`No matching entry found in listing.json for: ${target}`, 'warn');
+      }
+    } else {
+      this.log(`listing.json not found in ${outputRootResolved}`, 'warn');
+    }
+
+    let removedFile: string | null = null;
+    for (const candidate of fileCandidates) {
+      if (!isInsideOutput(candidate)) {
+        continue;
+      }
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        fs.unlinkSync(candidate);
+        removedFile = candidate;
+        this.log(`Removed file: ${candidate}`, 'ok');
+        const parent = Path.dirname(candidate);
+        if (
+          Path.basename(candidate) === 'index.html' &&
+          isInsideOutput(parent) &&
+          fs.readdirSync(parent).length === 0
+        ) {
+          fs.rmdirSync(parent);
+        }
+        break;
+      }
+    }
+    if (!removedFile) {
+      this.log(`No matching output file found for: ${target}`, 'warn');
+    }
+
+    return { removedListingEntries, removedFile };
+  }
   //
   // Private
   //
